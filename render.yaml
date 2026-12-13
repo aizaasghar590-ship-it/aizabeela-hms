@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: aizabeela-hms
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: HMS_USERNAME
+        sync: false
+      - key: HMS_PASSWORD
+        sync: false
