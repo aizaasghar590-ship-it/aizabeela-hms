@@ -3,10 +3,10 @@ from datetime import datetime, timezone
 from typing import Any
 from pathlib import Path
 
-from fastapi.responses import FileResponse
-
-from fastapi import FastAPI, HTTPException, Depends, status
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Request
+import base64
+import binascii
 import secrets
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -122,35 +122,51 @@ class PatientInput(BaseModel):
     demo: bool = False
 
 
-# A shared HTTP Basic gate protects the entire test app (HTML + API + docs).
-# Set HMS_USERNAME and HMS_PASSWORD as private environment variables on the host.
-basic_auth = HTTPBasic()
+# Protect the test app and every API route with one HTTP Basic gate.
+# The Render health probe is intentionally exempt; all user-facing routes are protected.
+app = FastAPI(title="AIZABEELA Hospital Management System API", version="2.1.0")
 
-def require_test_access(credentials: HTTPBasicCredentials = Depends(basic_auth)):
+@app.middleware("http")
+async def protect_test_app(request: Request, call_next):
+    if request.url.path == "/health":
+        return await call_next(request)
+
     expected_user = os.getenv("HMS_USERNAME")
     expected_password = os.getenv("HMS_PASSWORD")
     if not expected_user or not expected_password:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Test access is not configured. Set HMS_USERNAME and HMS_PASSWORD.",
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Test access is not configured. Set HMS_USERNAME and HMS_PASSWORD."},
         )
-    user_ok = secrets.compare_digest(credentials.username, expected_user)
-    pass_ok = secrets.compare_digest(credentials.password, expected_password)
-    if not (user_ok and pass_ok):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid test access credentials",
+
+    auth_header = request.headers.get("authorization", "")
+    if not auth_header.lower().startswith("basic "):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Authentication required"},
             headers={"WWW-Authenticate": "Basic"},
         )
-    return credentials.username
+    try:
+        decoded = base64.b64decode(auth_header.split(" ", 1)[1], validate=True).decode("utf-8")
+        supplied_user, supplied_password = decoded.split(":", 1)
+    except (ValueError, UnicodeDecodeError, binascii.Error):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Invalid authentication"},
+            headers={"WWW-Authenticate": "Basic"},
+        )
 
-app = FastAPI(
-    title="AIZABEELA Hospital Management System API",
-    version="2.1.0",
-    dependencies=[Depends(require_test_access)],
-)
-# The frontend and API are served from one origin, so CORS is disabled by default.
-# Only add explicit trusted origins if a separate frontend is introduced.
+    user_ok = secrets.compare_digest(supplied_user, expected_user)
+    pass_ok = secrets.compare_digest(supplied_password, expected_password)
+    if not (user_ok and pass_ok):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Invalid test access credentials"},
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    return await call_next(request)
+
+# Frontend and API share one origin; no permissive cross-origin access is enabled.
 
 
 @app.on_event("startup")
