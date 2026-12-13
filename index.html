@@ -1137,18 +1137,65 @@
 
         let state = loadState();
 
+        // Same-origin FastAPI + PostgreSQL sync. The existing visual interface is unchanged.
+        const HMS_API_URL = (location.protocol === 'http:' || location.protocol === 'https:') ? location.origin : '';
+        let remoteSaveTimer = null;
+
+        function getPersistedState() {
+            return {
+                currentUser: state.currentUser,
+                users: state.users,
+                patients: state.patients,
+                doctors: state.doctors,
+                appointments: state.appointments,
+                beds: state.beds,
+                activities: state.activities
+            };
+        }
+
+        async function syncBackendState() {
+            if (!HMS_API_URL) return;
+            try {
+                const response = await fetch(`${HMS_API_URL}/api/state`, { credentials: 'same-origin' });
+                if (!response.ok) throw new Error(`Backend returned ${response.status}`);
+                const result = await response.json();
+                if (result.state) {
+                    state = { ...state, ...result.state };
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(getPersistedState()));
+                    refreshAllViews();
+                } else {
+                    queueRemoteSave(getPersistedState());
+                }
+            } catch (err) {
+                console.error('AIZABEELA cloud database sync failed:', err);
+                showToast('Cloud connection unavailable. Changes may remain only on this device.', 'emergency');
+            }
+        }
+
+        function queueRemoteSave(payload) {
+            if (!HMS_API_URL) return;
+            clearTimeout(remoteSaveTimer);
+            remoteSaveTimer = setTimeout(async () => {
+                try {
+                    const response = await fetch(`${HMS_API_URL}/api/state`, {
+                        method: 'PUT',
+                        credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (!response.ok) throw new Error(`Backend returned ${response.status}`);
+                } catch (err) {
+                    console.error('AIZABEELA cloud save failed:', err);
+                    showToast('Cloud save failed. Please check your connection.', 'emergency');
+                }
+            }, 500);
+        }
+
         function saveState() {
             try {
-                const toSave = {
-                    currentUser: state.currentUser,
-                    users: state.users,
-                    patients: state.patients,
-                    doctors: state.doctors,
-                    appointments: state.appointments,
-                    beds: state.beds,
-                    activities: state.activities
-                };
+                const toSave = getPersistedState();
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+                queueRemoteSave(toSave);
             } catch (err) {
                 console.warn('Storage save fallback:', err);
             }
@@ -2047,6 +2094,7 @@
             setDefaultApptDate();
             syncDoctorsDropdown();
             switchTab('home');
+            syncBackendState();
         };
     </script>
     <!-- ===== Floating AI Chat Assistant ===== -->
